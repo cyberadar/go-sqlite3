@@ -11,6 +11,14 @@ package sqlite3
 
 /*
 #cgo CFLAGS: -std=gnu99
+#cgo CFLAGS: -DSQLITE_HAS_CODEC
+#cgo CFLAGS: -DSQLITE_TEMP_STORE=2
+#cgo CFLAGS: -DSQLITE_EXTRA_INIT=sqlcipher_extra_init
+#cgo CFLAGS: -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init
+#cgo CFLAGS: -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown
+#cgo CFLAGS: -DSQLCIPHER_CRYPTO_LIBTOMCRYPT
+#cgo CFLAGS: -DSQLCIPHER_OMIT_DEFAULT_LOGGING
+#cgo windows CFLAGS: -D_WIN32_WINNT=0x0600
 #cgo CFLAGS: -DSQLITE_ENABLE_RTREE
 #cgo CFLAGS: -DSQLITE_THREADSAFE=1
 #cgo CFLAGS: -DHAVE_USLEEP=1
@@ -1033,6 +1041,9 @@ func (c *SQLiteConn) begin(ctx context.Context) (driver.Tx, error) {
 //	_busy_timeout=XXX"| _timeout=XXX
 //	  Specify value for sqlite3_busy_timeout.
 //
+//	_crypto_key=XXX
+//	  Specify the SQLCipher encryption key, used as the value of PRAGMA key.
+//
 //	_case_sensitive_like=Boolean | _cslike=Boolean
 //	  https://www.sqlite.org/pragma.html#pragma_case_sensitive_like
 //	  Default or disabled the LIKE operation is case-insensitive.
@@ -1091,6 +1102,7 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 	authSalt := ""
 	mutex := C.int(C.SQLITE_OPEN_FULLMUTEX)
 	txlock := "BEGIN"
+	cryptoKey := ""
 
 	// PRAGMA's
 	autoVacuum := -1
@@ -1131,6 +1143,11 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 		}
 		if val := params.Get("_auth_salt"); val != "" {
 			authSalt = val
+		}
+
+		// _crypto_key
+		if val := params.Get("_crypto_key"); val != "" {
+			cryptoKey = val
 		}
 
 		// _loc
@@ -1484,6 +1501,14 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 			return lastError(db)
 		}
 		return nil
+	}
+
+	// The crypto key must be given before anything else reads the database
+	if cryptoKey != "" {
+		if err := exec(fmt.Sprintf("PRAGMA key = '%s'", strings.Replace(cryptoKey, "'", "''", -1))); err != nil {
+			C.sqlite3_close_v2(db)
+			return nil, err
+		}
 	}
 
 	// Busy timeout
